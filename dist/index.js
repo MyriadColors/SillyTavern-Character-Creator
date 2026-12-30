@@ -26815,77 +26815,79 @@ const kO = ({ metadata: e, baseCard: n, onChange: a, onCompare: i }) => {
     [c.mainContextTemplatePresets]
   );
   return b ? /* @__PURE__ */ x.jsx("div", { children: "Loading..." }) : /* @__PURE__ */ x.jsxs("div", { id: "charCreatorPopup", ref: n, children: [
-    /* @__PURE__ */ x.jsx("h2", { children: "Character Creator" }),
-    /* @__PURE__ */ x.jsxs("div", { className: "character-field-actions", children: [
-      /* @__PURE__ */ x.jsxs("div", { className: "action-group", children: [
-        /* @__PURE__ */ x.jsx(
+    /* @__PURE__ */ x.jsxs("div", { className: "popup-top-bar", children: [
+      /* @__PURE__ */ x.jsx("h2", { children: "Character Creator" }),
+      /* @__PURE__ */ x.jsxs("div", { className: "character-field-actions", children: [
+        /* @__PURE__ */ x.jsxs("div", { className: "action-group", children: [
+          /* @__PURE__ */ x.jsx(
+            we,
+            {
+              onClick: Se,
+              title: "Load the character from the currently open chat",
+              disabled: !!or || an === void 0,
+              children: "Current Char"
+            }
+          ),
+          /* @__PURE__ */ x.jsx("div", { className: "character-load-dropdown", title: "Load Character Data", children: /* @__PURE__ */ x.jsx(
+            Ju,
+            {
+              items: bs,
+              value: le ? [String(L.indexOf(le))] : [],
+              onChange: (j) => be(j[0]),
+              multiple: !1,
+              enableSearch: !0,
+              placeholder: "Load Character..."
+            }
+          ) })
+        ] }),
+        /* @__PURE__ */ x.jsxs("div", { className: "action-group", children: [
+          /* @__PURE__ */ x.jsx(we, { onClick: cr, children: "Save as New" }),
+          /* @__PURE__ */ x.jsx(we, { onClick: Kn, disabled: !le, children: "Override Char" }),
+          c.showSaveAsWorldInfoEntry.show && /* @__PURE__ */ x.jsx(
+            Ju,
+            {
+              items: Ss,
+              placeholder: "Save as WI Entry",
+              closeOnSelect: !0,
+              value: [],
+              onChange: (j) => {
+              },
+              onBeforeSelection: async (j, q) => {
+                if (!f.fields.name.value)
+                  return fe("warning", "Please enter a name first."), !1;
+                const F = q[0], ue = _n.compile(c.prompts.worldInfoCharDefinition.content)({
+                  character: YT(f.fields, ve)
+                }), Ae = {
+                  uid: -1,
+                  key: [f.fields.name.value],
+                  content: ue,
+                  comment: f.fields.name.value,
+                  disable: !1,
+                  keysecondary: []
+                };
+                try {
+                  await rE({ entry: Ae, selectedWorldName: F, operation: "add" }), fe("success", `Entry added to ${F}.`);
+                } catch (Ye) {
+                  fe("error", `Failed to add WI Entry: ${Ye.message}`);
+                }
+                return !1;
+              }
+            }
+          ),
+          /* @__PURE__ */ x.jsxs(we, { onClick: Qe, children: [
+            /* @__PURE__ */ x.jsx("i", { className: "fa-solid fa-rotate-left" }),
+            " Reset Fields"
+          ] })
+        ] }),
+        /* @__PURE__ */ x.jsx("div", { className: "action-group action-group-revise", children: /* @__PURE__ */ x.jsx(
           we,
           {
-            onClick: Se,
-            title: "Load the character from the currently open chat",
-            disabled: !!or || an === void 0,
-            children: "Current Char"
-          }
-        ),
-        /* @__PURE__ */ x.jsx("div", { className: "character-load-dropdown", title: "Load Character Data", children: /* @__PURE__ */ x.jsx(
-          Ju,
-          {
-            items: bs,
-            value: le ? [String(L.indexOf(le))] : [],
-            onChange: (j) => be(j[0]),
-            multiple: !1,
-            enableSearch: !0,
-            placeholder: "Load Character..."
+            onClick: _t,
+            title: "Open global revision sessions to edit multiple fields at once",
+            children: /* @__PURE__ */ x.jsx("i", { className: "fa-solid fa-comments" })
           }
         ) })
-      ] }),
-      /* @__PURE__ */ x.jsxs("div", { className: "action-group", children: [
-        /* @__PURE__ */ x.jsx(we, { onClick: cr, children: "Save as New" }),
-        /* @__PURE__ */ x.jsx(we, { onClick: Kn, disabled: !le, children: "Override Char" }),
-        c.showSaveAsWorldInfoEntry.show && /* @__PURE__ */ x.jsx(
-          Ju,
-          {
-            items: Ss,
-            placeholder: "Save as WI Entry",
-            closeOnSelect: !0,
-            value: [],
-            onChange: (j) => {
-            },
-            onBeforeSelection: async (j, q) => {
-              if (!f.fields.name.value)
-                return fe("warning", "Please enter a name first."), !1;
-              const F = q[0], ue = _n.compile(c.prompts.worldInfoCharDefinition.content)({
-                character: YT(f.fields, ve)
-              }), Ae = {
-                uid: -1,
-                key: [f.fields.name.value],
-                content: ue,
-                comment: f.fields.name.value,
-                disable: !1,
-                keysecondary: []
-              };
-              try {
-                await rE({ entry: Ae, selectedWorldName: F, operation: "add" }), fe("success", `Entry added to ${F}.`);
-              } catch (Ye) {
-                fe("error", `Failed to add WI Entry: ${Ye.message}`);
-              }
-              return !1;
-            }
-          }
-        ),
-        /* @__PURE__ */ x.jsxs(we, { onClick: Qe, children: [
-          /* @__PURE__ */ x.jsx("i", { className: "fa-solid fa-rotate-left" }),
-          " Reset Fields"
-        ] })
-      ] }),
-      /* @__PURE__ */ x.jsx("div", { className: "action-group action-group-revise", children: /* @__PURE__ */ x.jsx(
-        we,
-        {
-          onClick: _t,
-          title: "Open global revision sessions to edit multiple fields at once",
-          children: /* @__PURE__ */ x.jsx("i", { className: "fa-solid fa-comments" })
-        }
-      ) })
+      ] })
     ] }),
     /* @__PURE__ */ x.jsx(
       LO,

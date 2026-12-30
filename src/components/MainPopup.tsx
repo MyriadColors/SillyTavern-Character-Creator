@@ -978,78 +978,80 @@ export const MainPopup: FC = () => {
 
   return (
     <div id="charCreatorPopup" ref={containerRef}>
-      <h2>Character Creator</h2>
-      <div className="character-field-actions">
-        <div className="action-group">
-          <STButton
-            onClick={handleLoadCurrentCharacter}
-            title="Load the character from the currently open chat"
-            disabled={!!selected_group || this_chid === undefined}
-          >
-            Current Char
-          </STButton>
-          <div className="character-load-dropdown" title="Load Character Data">
-            <STFancyDropdown
-              items={characterDropdownItems}
-              value={loadedCharacter ? [String(allCharacters.indexOf(loadedCharacter))] : []}
-              onChange={(v) => handleLoadCharacter(v[0])}
-              multiple={false}
-              enableSearch
-              placeholder="Load Character..."
-            />
+      <div className="popup-top-bar">
+        <h2>Character Creator</h2>
+        <div className="character-field-actions">
+          <div className="action-group">
+            <STButton
+              onClick={handleLoadCurrentCharacter}
+              title="Load the character from the currently open chat"
+              disabled={!!selected_group || this_chid === undefined}
+            >
+              Current Char
+            </STButton>
+            <div className="character-load-dropdown" title="Load Character Data">
+              <STFancyDropdown
+                items={characterDropdownItems}
+                value={loadedCharacter ? [String(allCharacters.indexOf(loadedCharacter))] : []}
+                onChange={(v) => handleLoadCharacter(v[0])}
+                multiple={false}
+                enableSearch
+                placeholder="Load Character..."
+              />
+            </div>
           </div>
-        </div>
-        <div className="action-group">
-          <STButton onClick={handleSaveAsNew}>Save as New</STButton>
-          <STButton onClick={handleOverride} disabled={!loadedCharacter}>
-            Override Char
-          </STButton>
-          {settings.showSaveAsWorldInfoEntry.show && (
-            <STFancyDropdown
-              items={worldInfoDropdownItems}
-              placeholder="Save as WI Entry"
-              closeOnSelect
-              value={[]}
-              onChange={(v) => {}}
-              onBeforeSelection={async (current, proposed) => {
-                if (!session.fields.name.value) {
-                  st_echo('warning', 'Please enter a name first.');
-                  return false;
-                }
-                const worldName = proposed[0];
-                const template = Handlebars.compile(settings.prompts.worldInfoCharDefinition.content);
-                const content = template({
-                  character: buildWorldInfoCharacter(session.fields, greetings),
-                });
-                const entry: WIEntry = {
-                  uid: -1,
-                  key: [session.fields.name.value],
-                  content,
-                  comment: session.fields.name.value,
-                  disable: false,
-                  keysecondary: [],
-                };
-                try {
-                  await applyWorldInfoEntry({ entry, selectedWorldName: worldName, operation: 'add' });
-                  st_echo('success', `Entry added to ${worldName}.`);
-                } catch (err: any) {
-                  st_echo('error', `Failed to add WI Entry: ${err.message}`);
-                }
-                return false; // Prevent selection
-              }}
-            />
-          )}
-          <STButton onClick={handleReset}>
-            <i className="fa-solid fa-rotate-left"></i> Reset Fields
-          </STButton>
-        </div>
-        <div className="action-group action-group-revise">
-          <STButton
-            onClick={handleOpenGlobalReviseSessions}
-            title="Open global revision sessions to edit multiple fields at once"
-          >
-            <i className="fa-solid fa-comments"></i>
-          </STButton>
+          <div className="action-group">
+            <STButton onClick={handleSaveAsNew}>Save as New</STButton>
+            <STButton onClick={handleOverride} disabled={!loadedCharacter}>
+              Override Char
+            </STButton>
+            {settings.showSaveAsWorldInfoEntry.show && (
+              <STFancyDropdown
+                items={worldInfoDropdownItems}
+                placeholder="Save as WI Entry"
+                closeOnSelect
+                value={[]}
+                onChange={(v) => {}}
+                onBeforeSelection={async (current, proposed) => {
+                  if (!session.fields.name.value) {
+                    st_echo('warning', 'Please enter a name first.');
+                    return false;
+                  }
+                  const worldName = proposed[0];
+                  const template = Handlebars.compile(settings.prompts.worldInfoCharDefinition.content);
+                  const content = template({
+                    character: buildWorldInfoCharacter(session.fields, greetings),
+                  });
+                  const entry: WIEntry = {
+                    uid: -1,
+                    key: [session.fields.name.value],
+                    content,
+                    comment: session.fields.name.value,
+                    disable: false,
+                    keysecondary: [],
+                  };
+                  try {
+                    await applyWorldInfoEntry({ entry, selectedWorldName: worldName, operation: 'add' });
+                    st_echo('success', `Entry added to ${worldName}.`);
+                  } catch (err: any) {
+                    st_echo('error', `Failed to add WI Entry: ${err.message}`);
+                  }
+                  return false; // Prevent selection
+                }}
+              />
+            )}
+            <STButton onClick={handleReset}>
+              <i className="fa-solid fa-rotate-left"></i> Reset Fields
+            </STButton>
+          </div>
+          <div className="action-group action-group-revise">
+            <STButton
+              onClick={handleOpenGlobalReviseSessions}
+              title="Open global revision sessions to edit multiple fields at once"
+            >
+              <i className="fa-solid fa-comments"></i>
+            </STButton>
+          </div>
         </div>
       </div>
       <DraftBar
