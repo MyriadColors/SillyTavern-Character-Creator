@@ -42,6 +42,7 @@ export interface ContextToSend {
   worldInfo: boolean;
   persona: boolean;
   dontSendOtherGreetings: boolean;
+  characterMetadata: boolean;
 }
 
 export interface PromptSetting {
@@ -187,6 +188,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
     worldInfo: true,
     persona: true,
     dontSendOtherGreetings: false,
+    characterMetadata: false,
   },
   defaultPromptEngineeringMode: 'native',
 

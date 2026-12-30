@@ -1,4 +1,4 @@
-import { FC, useState, useEffect, useCallback, useMemo } from 'react';
+import { FC, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   STButton,
   STConnectionProfileSelect,
@@ -9,10 +9,10 @@ import {
   DropdownItem,
   PresetItem,
 } from 'sillytavern-utils-lib/components/react';
-import { applyWorldInfoEntry, createCharacter, saveCharacter, BuildPromptOptions } from 'sillytavern-utils-lib';
+import { applyWorldInfoEntry, saveCharacter, BuildPromptOptions } from 'sillytavern-utils-lib';
 import { selected_group, st_echo, this_chid, world_names } from 'sillytavern-utils-lib/config';
 import { POPUP_TYPE } from 'sillytavern-utils-lib/types/popup';
-import { Character, FullExportData } from 'sillytavern-utils-lib/types';
+import { Character } from 'sillytavern-utils-lib/types';
 import { WIEntry } from 'sillytavern-utils-lib/types/world-info';
 import * as Handlebars from 'handlebars';
 import '../handlebars-helpers.js';
@@ -29,23 +29,65 @@ import { buildWorldInfoCharacter } from '../world-info-export.js';
 import { buildWorldInfoDropdownItems } from '../world-info-selection.js';
 import { getWorldInfoEntries } from '../world-info-entries.js';
 import { loadCharacterSession, saveCharacterSession } from '../browser-storage.js';
+import { cardToSession, createDefaultMetadata } from '../character-card/convert.js';
+import type { CharacterAsset, CharacterCardV3 } from '../character-card/types.js';
+import { parseCharacterCard } from '../character-card/parse.js';
+import { worldInfoToCharacterBook } from '../character-card/character-book.js';
+import { serializeCardJson } from '../character-card/io/json.js';
+import { encodePngWithCard } from '../character-card/io/png.js';
+import { writeCharx } from '../character-card/io/charx.js';
+import { importCardFile } from '../character-card/io/import.js';
+import {
+  MAX_ASSET_BYTES,
+  classifyAssetUri,
+  extensionFromFileName,
+  sanitizeAssetSegment,
+} from '../character-card/io/assets.js';
+import { buildExportCardFromSession, buildOverrideCharacter, collectCharxAssetBytes, decodeCharxExtras, selectPngBaseForCard } from '../character-card/export-actions.js';
+import { createBrowserDraftStore, newId, type DraftStore, type DraftSummary } from '../storage/draft-store.js';
+import {
+  SerialTaskQueue,
+  addAssetToDraft,
+  buildImportedDraft,
+  buildStoredDraft,
+  createEmptyDraft,
+  deleteDraftAndSelectNext,
+  editAssetInDraft,
+  initializeDraftLibrary,
+  loadDraftForSwitch,
+  persistImportedDraft,
+  removeAssetFromDraft,
+  renameDraft,
+  replaceAssetInDraft,
+} from '../storage/draft-actions.js';
+import { createEmptySession, normalizeLoadedSession } from '../storage/session.js';
+import { importCharacterPng } from '../st-character.js';
+import { MetadataPanel } from './MetadataPanel.js';
+import { CharacterBookPanel } from './CharacterBookPanel.js';
+import { AssetManager, type AssetPreviewUrl } from './AssetManager.js';
+import { DraftBar } from './DraftBar.js';
+import { CardExportPanel } from './CardExportPanel.js';
 
 const globalContext = SillyTavern.getContext();
 
 // A default, empty session structure
-const createDefaultSession = (): Session => ({
-  selectedCharacterIndexes: this_chid ? [String(this_chid)] : [],
-  selectedWorldNames: [],
-  fields: CHARACTER_FIELDS.reduce(
-    (acc, field) => {
-      acc[field] = { value: '', prompt: '', label: CHARACTER_LABELS[field] };
-      return acc;
-    },
-    {} as Session['fields'],
-  ),
-  draftFields: {},
-  lastLoadedCharacterId: '',
-});
+const createDefaultSession = (): Session => {
+  const session = createEmptySession();
+  session.selectedCharacterIndexes = this_chid ? [String(this_chid)] : [];
+  return session;
+};
+
+const downloadBytes = (bytes: Uint8Array, fileName: string, mime: string): void => {
+  const copy = new Uint8Array(new ArrayBuffer(bytes.length));
+  copy.set(bytes);
+  const blob = new Blob([copy], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.click();
+  URL.revokeObjectURL(url);
+};
 
 const fieldConfigs = {
   name: { label: CHARACTER_LABELS.name, rows: 1, large: false, promptEnabled: false },
@@ -63,7 +105,14 @@ export const MainPopup: FC = () => {
   const [session, setSession] = useState<Session>(createDefaultSession());
   const [isGenerating, setIsGenerating] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'core' | 'draft'>('core');
+  const [activeTab, setActiveTab] = useState<'core' | 'draft' | 'metadata' | 'assets' | 'card'>('core');
+  const [drafts, setDrafts] = useState<DraftSummary[]>([]);
+  const [activeDraftId, setActiveDraftId] = useState('');
+  const [v2Backfill, setV2Backfill] = useState(false);
+  const [exportWarnings, setExportWarnings] = useState<string[]>([]);
+  const storeRef = useRef<DraftStore | null>(null);
+  const draftsRef = useRef<DraftSummary[]>([]);
+  const saveQueueRef = useRef<SerialTaskQueue>(new SerialTaskQueue());
 
   const [allCharacters, setAllCharacters] = useState<Character[]>([]);
   const [allWorldNames, setAllWorldNames] = useState<string[]>([]);
@@ -77,40 +126,89 @@ export const MainPopup: FC = () => {
     fieldId?: string;
   } | null>(null);
 
+  const applyDrafts = useCallback((list: DraftSummary[]) => {
+    draftsRef.current = list;
+    setDrafts(list);
+  }, []);
+
+  const applyLoadedCharacter = useCallback((loadedSession: Session) => {
+    if (loadedSession.lastLoadedCharacterId) {
+      const char = globalContext.characters.find(
+        (c: Character) => c.avatar === loadedSession.lastLoadedCharacterId,
+      );
+      if (char) setLoadedCharacter(char);
+    }
+  }, []);
+
   // --- Effects for Data Loading and Session Management ---
   useEffect(() => {
     const loadData = async () => {
       setIsLoading(true);
       setAllCharacters(globalContext.characters);
       setAllWorldNames(world_names);
-      const savedSession = (await loadCharacterSession()).value ?? {};
-      const initialSession = createDefaultSession();
-      if (savedSession.fields) initialSession.fields = { ...initialSession.fields, ...savedSession.fields };
-      if (savedSession.draftFields) initialSession.draftFields = savedSession.draftFields;
-      if (savedSession.selectedCharacterIndexes)
-        initialSession.selectedCharacterIndexes = savedSession.selectedCharacterIndexes;
-      if (savedSession.selectedWorldNames) initialSession.selectedWorldNames = savedSession.selectedWorldNames;
-      if (savedSession.lastLoadedCharacterId) {
-        initialSession.lastLoadedCharacterId = savedSession.lastLoadedCharacterId;
-        const char = globalContext.characters.find((c: Character) => c.avatar === savedSession.lastLoadedCharacterId);
-        if (char) setLoadedCharacter(char);
+      let store: DraftStore | null = null;
+      let loadedSession = createDefaultSession();
+      let selectedDraftId = '';
+      let draftList: DraftSummary[] = [];
+      try {
+        const storePromise = createBrowserDraftStore();
+        store = storePromise ? await storePromise : null;
+        if (store) {
+          storeRef.current = store;
+          const initialized = await initializeDraftLibrary(store, async () => (await loadCharacterSession()).value);
+          loadedSession = initialized.session;
+          selectedDraftId = initialized.activeDraftId;
+          draftList = initialized.list;
+        } else {
+          const legacy = await loadCharacterSession();
+          loadedSession = normalizeLoadedSession(legacy.value);
+        }
+      } catch (error) {
+        console.warn('Failed to initialize draft storage:', error);
+        const legacy = await loadCharacterSession();
+        loadedSession = normalizeLoadedSession(legacy.value);
+        store = null;
+        storeRef.current = null;
       }
-      setSession(initialSession);
+      applyDrafts(draftList);
+      setActiveDraftId(selectedDraftId);
+      applyLoadedCharacter(loadedSession);
+      setSession(loadedSession);
       setIsLoading(false);
     };
     loadData();
-  }, []);
+  }, [applyDrafts, applyLoadedCharacter]);
 
   useEffect(() => {
-    if (!isLoading) {
+    if (isLoading) return;
+    const store = storeRef.current;
+    if (!store || !activeDraftId) {
       saveCharacterSession(session).then((result) => {
         if (!result.persisted) {
           console.warn('Failed to save Character Creator session:', result.error);
           st_echo('warning', 'Character Creator session could not be saved. Browser storage may be full.');
         }
       });
+      return;
     }
-  }, [session, isLoading]);
+    const existingDraft = draftsRef.current.find((draft) => draft.id === activeDraftId);
+    const now = Date.now();
+    const draft = buildStoredDraft(
+      session,
+      activeDraftId,
+      existingDraft?.name ?? (session.fields.name?.value?.trim() || 'Untitled Draft'),
+      existingDraft?.createdAt ?? now,
+      now,
+    );
+    void saveQueueRef.current.enqueue(async () => {
+      try {
+        await store.saveDraft(draft);
+      } catch (error) {
+        console.warn('Failed to save Character Creator draft:', error);
+        st_echo('warning', 'Character Creator draft could not be saved. Browser storage may be full.');
+      }
+    });
+  }, [session, activeDraftId, isLoading]);
 
   // --- Generic Setting Handlers ---
   const updateSetting = <K extends keyof ExtensionSettings>(key: K, value: ExtensionSettings[K]) => {
@@ -381,6 +479,23 @@ export const MainPopup: FC = () => {
     [loadedCharacter, session.fields, greetings],
   );
 
+  const handleCompareMetadata = useCallback(
+    (field: string, label: string) => {
+      if (!loadedCharacter) return st_echo('warning', 'Please load a character to compare against.');
+      const parsed = parseCharacterCard(loadedCharacter);
+      const originalValue = parsed.card.data[field];
+      const original = typeof originalValue === 'string' ? originalValue : '';
+      let current = '';
+      if (field === 'creator_notes') current = session.metadata?.creator_notes ?? '';
+      if (field === 'system_prompt') current = session.metadata?.system_prompt ?? '';
+      if (field === 'post_history_instructions') current = session.metadata?.post_history_instructions ?? '';
+      if (field === 'creator') current = session.metadata?.creator ?? '';
+      if (field === 'character_version') current = session.metadata?.character_version ?? '';
+      setCompareData({ original, current, fieldName: label });
+    },
+    [loadedCharacter, session.metadata],
+  );
+
   const handleLoadCharacter = useCallback(
     async (charIndexStr: string) => {
       const char = allCharacters[parseInt(charIndexStr)];
@@ -390,16 +505,26 @@ export const MainPopup: FC = () => {
         const confirm = await globalContext.Popup.show.confirm('Load Character', 'Overwrite current fields?');
         if (!confirm) return;
       }
-      const newFields = { ...session.fields };
-      CHARACTER_FIELDS.forEach((f) => {
-        newFields[f] = { value: (char as any)[f] ?? char.data?.[f] ?? '', prompt: '', label: CHARACTER_LABELS[f] };
-      });
-      const newGreetings = (char.data?.alternate_greetings ?? []).map((v: string) => ({ value: v, prompt: '' }));
-      setLoadedCharacter(char);
-      setSession((prev) => ({ ...prev, fields: newFields, lastLoadedCharacterId: char.avatar }));
-      handleGreetingsChange(newGreetings);
+      try {
+        const card = parseCharacterCard(char).card;
+        const loaded = cardToSession(card);
+        setLoadedCharacter(char);
+        setSession((prev) => ({
+          ...prev,
+          fields: loaded.fields,
+          metadata: loaded.metadata,
+          characterBook: loaded.characterBook,
+          assets: loaded.assets,
+          baseCard: loaded.baseCard,
+          lastLoadedCharacterId: char.avatar,
+        }));
+        st_echo('success', 'Character loaded from SillyTavern.');
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        st_echo('error', `Failed to load character: ${message}`);
+      }
     },
-    [allCharacters, session.fields, handleGreetingsChange],
+    [allCharacters, session.fields],
   );
 
   const handleLoadCurrentCharacter = useCallback(async () => {
@@ -415,39 +540,32 @@ export const MainPopup: FC = () => {
     await handleLoadCharacter(String(this_chid));
   }, [handleLoadCharacter]);
 
-  const getGreetingsArray = () => greetings.map((g) => g.value).filter((v) => v.trim() !== '');
+  const buildExportCard = () => buildExportCardFromSession(session);
+
+  const getAssetBytes = async (asset: CharacterAsset): Promise<{ bytes: Uint8Array; mime: string } | null> => {
+    const store = storeRef.current;
+    if (!store || !activeDraftId) return null;
+    const record = await store.getAsset(activeDraftId, asset.uri);
+    if (!record) return null;
+    return { bytes: new Uint8Array(record.bytes), mime: record.mime };
+  };
+
+  const getPngBaseForCard = (card: CharacterCardV3) => selectPngBaseForCard(card, getAssetBytes);
 
   const handleSaveAsNew = async () => {
     if (!session.fields.name.value) return st_echo('warning', 'Please provide a character name.');
     const confirm = await globalContext.Popup.show.confirm('Save as New Character', 'Are you sure?');
     if (!confirm) return;
-    const data: FullExportData = {
-      name: session.fields.name.value,
-      description: session.fields.description.value,
-      personality: session.fields.personality.value,
-      scenario: session.fields.scenario.value,
-      first_mes: session.fields.first_mes.value,
-      mes_example: session.fields.mes_example.value,
-      data: {
-        alternate_greetings: getGreetingsArray(),
-        tags: [],
-        avatar: 'none',
-        name: session.fields.name.value,
-        description: session.fields.description.value,
-        first_mes: session.fields.first_mes.value,
-        mes_example: session.fields.mes_example.value,
-        personality: session.fields.personality.value,
-        scenario: session.fields.scenario.value,
-      },
-      avatar: 'none',
-      tags: [],
-      spec: 'chara_card_v3',
-      spec_version: '3.0',
-    };
     try {
-      await createCharacter(data, true);
-    } catch (e: any) {
-      st_echo('error', `Failed to create character: ${e.message}`);
+      const { card, warnings } = buildExportCard();
+      const pngBase = await getPngBaseForCard(card);
+      const png = encodePngWithCard(pngBase.bytes, card, { v2Backfill: false });
+      await importCharacterPng(png, card.data.name);
+      setExportWarnings([...warnings, ...pngBase.warnings]);
+      st_echo('success', `Character "${card.data.name}" imported into SillyTavern.`);
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : String(e);
+      st_echo('error', `Failed to create character: ${message}`);
     }
   };
 
@@ -455,32 +573,309 @@ export const MainPopup: FC = () => {
     if (!loadedCharacter) return st_echo('warning', 'Please load a character to override.');
     const confirm = await globalContext.Popup.show.confirm(
       'Override Character',
-      `Override "${loadedCharacter.name}"? This cannot be undone.`,
+      `Override "${loadedCharacter.name}"? This cannot be undone. Full CCv3-only data should be exported as JSON/PNG/CHARX.`,
     );
     if (!confirm) return;
-    const data: Character = {
-      ...loadedCharacter,
-      name: session.fields.name.value,
-      description: session.fields.description.value,
-      personality: session.fields.personality.value,
-      scenario: session.fields.scenario.value,
-      first_mes: session.fields.first_mes.value,
-      mes_example: session.fields.mes_example.value,
-      data: {
-        alternate_greetings: getGreetingsArray(),
-        name: session.fields.name.value,
-        description: session.fields.description.value,
-        first_mes: session.fields.first_mes.value,
-        mes_example: session.fields.mes_example.value,
-        personality: session.fields.personality.value,
-        scenario: session.fields.scenario.value,
-      },
-    };
     try {
+      const { card, warnings } = buildExportCard();
+      const data = buildOverrideCharacter(loadedCharacter, card);
       await saveCharacter(data, true);
-      st_echo('success', `Character "${data.name}" updated!`);
-    } catch (e: any) {
-      st_echo('error', `Failed to override character: ${e.message}`);
+      setLoadedCharacter(data);
+      setExportWarnings(warnings);
+      st_echo('success', `Character "${data.name}" updated! Use CCv3 Export for full-fidelity assets/CHARX data.`);
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : String(e);
+      st_echo('error', `Failed to override character: ${message}`);
+    }
+  };
+
+  const handleExportJson = () => {
+    try {
+      const { card, warnings } = buildExportCard();
+      downloadBytes(
+        new TextEncoder().encode(serializeCardJson(card)),
+        `${sanitizeAssetSegment(card.data.name, 'character')}.json`,
+        'application/json',
+      );
+      setExportWarnings(warnings);
+      warnings.forEach((warning) => st_echo('warning', warning));
+      st_echo('success', 'CCv3 JSON exported.');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      st_echo('error', `JSON export failed: ${message}`);
+    }
+  };
+
+  const handleExportPng = async () => {
+    try {
+      const { card, warnings } = buildExportCard();
+      const pngBase = await getPngBaseForCard(card);
+      const png = encodePngWithCard(pngBase.bytes, card, { v2Backfill });
+      downloadBytes(png, `${sanitizeAssetSegment(card.data.name, 'character')}.png`, 'image/png');
+      const allWarnings = [...warnings, ...pngBase.warnings];
+      setExportWarnings(allWarnings);
+      allWarnings.forEach((warning) => st_echo('warning', warning));
+      st_echo('success', 'CCv3 PNG exported.');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      st_echo('error', `PNG export failed: ${message}`);
+    }
+  };
+
+  const handleExportCharx = async () => {
+    try {
+      const { card, warnings } = buildExportCard();
+      const assetBytesByUri = await collectCharxAssetBytes(card, getAssetBytes);
+      const decodedExtras = decodeCharxExtras(session);
+      warnings.push(...decodedExtras.warnings);
+      const result = writeCharx(card, assetBytesByUri, { extraFiles: decodedExtras.extraFiles });
+      downloadBytes(result.bytes, `${sanitizeAssetSegment(card.data.name, 'character')}.charx`, 'application/zip');
+      const allWarnings = [...warnings, ...result.warnings];
+      setExportWarnings(allWarnings);
+      allWarnings.forEach((warning) => st_echo('warning', warning));
+      st_echo('success', 'CCv3 CHARX exported.');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      st_echo('error', `CHARX export failed: ${message}`);
+    }
+  };
+
+  const handleImportCard = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,.png,.charx';
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        const imported = await importCardFile(file);
+        const store = storeRef.current;
+        const draft = store
+          ? (await persistImportedDraft(store, imported)).draft
+          : buildImportedDraft(imported, newId('draft'), Date.now());
+        if (store) applyDrafts(await store.listDrafts());
+        setActiveDraftId(draft.id);
+        setSession(draft.session);
+        setLoadedCharacter(null);
+        setExportWarnings(imported.warnings);
+        st_echo('success', `Imported "${draft.name}" as a new draft.`);
+        imported.warnings.forEach((warning) => st_echo('warning', warning));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        st_echo('error', `Import failed: ${message}`);
+      }
+    };
+    input.click();
+  };
+
+  const handleMetadataChange = useCallback((metadata: Session['metadata']) => {
+    setSession((prev) => ({ ...prev, metadata }));
+  }, []);
+
+  const handleAttachBook = async (worldName: string) => {
+    try {
+      const worldInfo = await globalContext.loadWorldInfo(worldName);
+      const entries = getWorldInfoEntries(worldInfo, { includeDisabled: true });
+      const book = worldInfoToCharacterBook(entries, { name: worldName });
+      setSession((prev) => ({ ...prev, characterBook: book }));
+      st_echo('success', `Attached a snapshot of "${worldName}" (${book.entries.length} entries).`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      st_echo('error', `Failed to attach World Info: ${message}`);
+    }
+  };
+
+  const handleClearBook = useCallback(() => {
+    setSession((prev) => ({ ...prev, characterBook: null }));
+  }, []);
+
+  const resolveAssetPreviewUrl = useCallback(
+    async (asset: CharacterAsset): Promise<AssetPreviewUrl | null> => {
+      const info = classifyAssetUri(asset.uri);
+      if (info.kind === 'https') return { url: asset.uri };
+      if (info.kind === 'unsupported') return null;
+      const store = storeRef.current;
+      if (!store || !activeDraftId) return null;
+      const record = await store.getAsset(activeDraftId, asset.uri);
+      if (!record) return null;
+      const url = URL.createObjectURL(new Blob([record.bytes], { type: record.mime }));
+      return { url, revoke: () => URL.revokeObjectURL(url) };
+    },
+    [activeDraftId],
+  );
+
+  const handleAddAsset = async (file: File, type: string, name: string) => {
+    try {
+      if (file.size > MAX_ASSET_BYTES) throw new Error('Asset file exceeds the size limit.');
+      const ext = extensionFromFileName(file.name) || 'bin';
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const result = await addAssetToDraft(storeRef.current, activeDraftId || null, session.assets ?? [], {
+        type,
+        name,
+        ext,
+        bytes,
+        mime: file.type,
+      });
+      setSession((prev) => ({ ...prev, assets: [...(prev.assets ?? []), result.asset] }));
+      st_echo('success', `Added asset "${result.asset.name}.${result.asset.ext}".`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      st_echo('error', `Failed to add asset: ${message}`);
+    }
+  };
+
+  const handleReplaceAsset = async (asset: CharacterAsset, file: File) => {
+    try {
+      if (file.size > MAX_ASSET_BYTES) throw new Error('Asset file exceeds the size limit.');
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const result = await replaceAssetInDraft(
+        storeRef.current,
+        activeDraftId || null,
+        session.assets ?? [],
+        asset,
+        bytes,
+        file.name,
+        file.type,
+      );
+      setSession((prev) => ({
+        ...prev,
+        assets: (prev.assets ?? []).map((item) => (item.uri === asset.uri ? result.asset : item)),
+      }));
+      st_echo('success', `Replaced asset "${asset.name}".`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      st_echo('error', `Failed to replace asset: ${message}`);
+    }
+  };
+
+  const handleEditAsset = async (asset: CharacterAsset, next: CharacterAsset) => {
+    try {
+      const result = await editAssetInDraft(
+        storeRef.current,
+        activeDraftId || null,
+        session.assets ?? [],
+        asset,
+        next,
+      );
+      setSession((prev) => ({
+        ...prev,
+        assets: (prev.assets ?? []).map((item) => (item.uri === asset.uri ? result.asset : item)),
+      }));
+      st_echo('success', `Updated asset "${result.asset.name}.${result.asset.ext}".`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      st_echo('error', `Failed to update asset: ${message}`);
+    }
+  };
+
+  const handleRemoveAsset = async (asset: CharacterAsset) => {
+    const confirm = await globalContext.Popup.show.confirm(
+      'Remove Asset',
+      `Remove asset "${asset.name}.${asset.ext}" from this draft?`,
+    );
+    if (!confirm) return;
+    try {
+      await removeAssetFromDraft(storeRef.current, activeDraftId || null, session.assets ?? [], asset);
+      setSession((prev) => ({ ...prev, assets: (prev.assets ?? []).filter((item) => item.uri !== asset.uri) }));
+      st_echo('success', 'Asset removed.');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      st_echo('error', `Failed to remove asset: ${message}`);
+    }
+  };
+
+  const handleCreateDraft = async () => {
+    const name = await globalContext.Popup.show.input('New Draft Name', 'New Draft');
+    if (!name?.trim()) return;
+    const draftId = newId('draft');
+    const now = Date.now();
+    const newSession = createDefaultSession();
+    newSession.id = draftId;
+    newSession.name = name.trim();
+    const store = storeRef.current;
+    let draft = buildStoredDraft(newSession, draftId, name.trim(), now, now);
+    if (store) {
+      const created = await createEmptyDraft(store, name.trim(), draftId, now);
+      draft = { ...created.draft, session: { ...created.draft.session, selectedCharacterIndexes: newSession.selectedCharacterIndexes } };
+      await store.saveDraft(draft);
+      applyDrafts(created.list);
+    } else {
+      applyDrafts([...draftsRef.current, { id: draftId, name: draft.name, createdAt: now, updatedAt: now }]);
+    }
+    setActiveDraftId(draftId);
+    setSession(draft.session);
+    setLoadedCharacter(null);
+    setExportWarnings([]);
+    st_echo('success', `Created draft "${draft.name}".`);
+  };
+
+  const handleSelectDraft = async (draftId: string) => {
+    if (!draftId || draftId === activeDraftId) return;
+    const store = storeRef.current;
+    if (!store) return;
+    try {
+      const loaded = await saveQueueRef.current.enqueue(() => loadDraftForSwitch(store, draftId));
+      setActiveDraftId(draftId);
+      setSession(loaded.session);
+      setLoadedCharacter(null);
+      applyLoadedCharacter(loaded.session);
+      setExportWarnings([]);
+      st_echo('success', `Switched to draft "${loaded.name}".`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      st_echo('error', `Failed to switch draft: ${message}`);
+    }
+  };
+
+  const handleRenameDraft = async () => {
+    if (!activeDraftId) return;
+    const current = draftsRef.current.find((draft) => draft.id === activeDraftId)?.name ?? '';
+    const name = await globalContext.Popup.show.input('Rename Draft', current);
+    if (!name?.trim()) return;
+    const store = storeRef.current;
+    if (store) {
+      const list = await saveQueueRef.current.enqueue(() => renameDraft(store, activeDraftId, name.trim()));
+      applyDrafts(list);
+    } else {
+      applyDrafts(
+        draftsRef.current.map((draft) => (draft.id === activeDraftId ? { ...draft, name: name.trim() } : draft)),
+      );
+    }
+    setSession((prev) => ({ ...prev, name: name.trim() }));
+    st_echo('success', `Renamed draft to "${name.trim()}".`);
+  };
+
+  const handleDeleteDraft = async () => {
+    if (!activeDraftId) return;
+    const current = draftsRef.current.find((draft) => draft.id === activeDraftId);
+    if (!current || draftsRef.current.length <= 1) return;
+    const confirm = await globalContext.Popup.show.confirm(
+      'Delete Draft',
+      `Delete draft "${current.name}" and its stored assets? This cannot be undone.`,
+    );
+    if (!confirm) return;
+    const store = storeRef.current;
+    const remaining = draftsRef.current.filter((draft) => draft.id !== activeDraftId);
+    try {
+      if (store) {
+        const outcome = await saveQueueRef.current.enqueue(() =>
+          deleteDraftAndSelectNext(store, activeDraftId, draftsRef.current),
+        );
+        applyDrafts(outcome.list);
+        setActiveDraftId(outcome.nextDraft.id);
+        setSession(outcome.session);
+        setLoadedCharacter(null);
+        applyLoadedCharacter(outcome.session);
+      } else {
+        await saveQueueRef.current.wait();
+        applyDrafts(remaining);
+        setActiveDraftId(remaining[0].id);
+      }
+      setExportWarnings([]);
+      st_echo('success', `Deleted draft "${current.name}".`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      st_echo('error', `Failed to delete draft: ${message}`);
     }
   };
 
@@ -731,6 +1126,14 @@ export const MainPopup: FC = () => {
                 />{' '}
                 Don't send other alternate greetings
               </label>
+              <label className="checkbox_label">
+                <input
+                  type="checkbox"
+                  checked={settings.contextToSend.characterMetadata}
+                  onChange={(e) => updateContextToSend('characterMetadata', e.target.checked)}
+                />{' '}
+                Character metadata (system prompt, post-history instructions, creator notes)
+              </label>
             </div>
           </div>
           <div className="card">
@@ -834,6 +1237,9 @@ export const MainPopup: FC = () => {
             <STButton onClick={handleOverride} disabled={!loadedCharacter}>
               Override Char
             </STButton>
+            <STButton onClick={handleImportCard} title="Import a CCv3 JSON, PNG, or CHARX file as a new draft">
+              <i className="fa-solid fa-file-import"></i> Import Card
+            </STButton>
             {settings.showSaveAsWorldInfoEntry.show && (
               <STFancyDropdown
                 items={worldInfoDropdownItems}
@@ -890,6 +1296,14 @@ export const MainPopup: FC = () => {
               />
             </div>
           </div>
+          <DraftBar
+            drafts={drafts}
+            activeDraftId={activeDraftId}
+            onSelect={handleSelectDraft}
+            onCreate={handleCreateDraft}
+            onRename={handleRenameDraft}
+            onDelete={handleDeleteDraft}
+          />
           <div className="tab-buttons">
             <STButton
               onClick={() => setActiveTab('core')}
@@ -902,6 +1316,24 @@ export const MainPopup: FC = () => {
               className={`menu_button tab-button ${activeTab === 'draft' ? 'active' : ''}`}
             >
               Draft Fields
+            </STButton>
+            <STButton
+              onClick={() => setActiveTab('metadata')}
+              className={`menu_button tab-button ${activeTab === 'metadata' ? 'active' : ''}`}
+            >
+              Metadata & Book
+            </STButton>
+            <STButton
+              onClick={() => setActiveTab('assets')}
+              className={`menu_button tab-button ${activeTab === 'assets' ? 'active' : ''}`}
+            >
+              Assets
+            </STButton>
+            <STButton
+              onClick={() => setActiveTab('card')}
+              className={`menu_button tab-button ${activeTab === 'card' ? 'active' : ''}`}
+            >
+              Import / Export
             </STButton>
             <div className="right-aligned">
               {activeTab === 'draft' && (
@@ -975,6 +1407,42 @@ export const MainPopup: FC = () => {
                   />
                 ))}
               </div>
+            )}
+            {activeTab === 'metadata' && (
+              <>
+                <MetadataPanel
+                  metadata={session.metadata ?? createDefaultMetadata()}
+                  baseCard={session.baseCard}
+                  onChange={handleMetadataChange}
+                  onCompare={handleCompareMetadata}
+                />
+                <CharacterBookPanel
+                  book={session.characterBook}
+                  worldNames={allWorldNames}
+                  onAttach={handleAttachBook}
+                  onClear={handleClearBook}
+                />
+              </>
+            )}
+            {activeTab === 'assets' && (
+              <AssetManager
+                assets={session.assets ?? []}
+                resolvePreviewUrl={resolveAssetPreviewUrl}
+                onAdd={handleAddAsset}
+                onReplace={handleReplaceAsset}
+                onEdit={handleEditAsset}
+                onRemove={handleRemoveAsset}
+              />
+            )}
+            {activeTab === 'card' && (
+              <CardExportPanel
+                v2Backfill={v2Backfill}
+                onV2BackfillChange={setV2Backfill}
+                onExportJson={handleExportJson}
+                onExportPng={handleExportPng}
+                onExportCharx={handleExportCharx}
+                warnings={exportWarnings}
+              />
             )}
           </div>
         </div>

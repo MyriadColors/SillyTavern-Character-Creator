@@ -5,31 +5,19 @@ import { Character } from 'sillytavern-utils-lib/types';
 import { WIEntry } from 'sillytavern-utils-lib/types/world-info';
 import { name1, st_echo } from 'sillytavern-utils-lib/config';
 import { ExtensionSettings, MessageRole, OutputFormat, settingsManager } from './settings.js';
+import type { CharacterAsset, CharacterBook, CharacterCardV3 } from './character-card/types.js';
+import type { CharacterSessionMetadata } from './character-card/convert.js';
+import { CHARACTER_FIELDS, CHARACTER_LABELS } from './character-card/fields.js';
+import type { CharacterFieldName } from './character-card/fields.js';
+import { buildMetadataContextMessage } from './character-card/metadata.js';
 
 import * as Handlebars from 'handlebars';
 import './handlebars-helpers.js';
 
 export const globalContext = SillyTavern.getContext();
 
-export type CharacterFieldName = 'name' | 'description' | 'personality' | 'scenario' | 'first_mes' | 'mes_example';
-
-export const CHARACTER_FIELDS: CharacterFieldName[] = [
-  'name',
-  'description',
-  'personality',
-  'scenario',
-  'first_mes',
-  'mes_example',
-];
-
-export const CHARACTER_LABELS: Record<CharacterFieldName, string> = {
-  name: 'Name',
-  description: 'Description',
-  personality: 'Personality',
-  scenario: 'Scenario',
-  first_mes: 'First Message',
-  mes_example: 'Example Dialogue',
-};
+export { CHARACTER_FIELDS, CHARACTER_LABELS };
+export type { CharacterFieldName };
 
 export interface CharacterField {
   prompt: string;
@@ -43,6 +31,13 @@ export interface Session {
   fields: Record<string, CharacterField>;
   draftFields: Record<string, CharacterField>;
   lastLoadedCharacterId: string;
+  id?: string;
+  name?: string;
+  metadata?: CharacterSessionMetadata;
+  characterBook?: CharacterBook | null;
+  assets?: CharacterAsset[];
+  baseCard?: CharacterCardV3;
+  charxExtras?: Record<string, string>;
 }
 
 // @ts-ignore
@@ -106,6 +101,14 @@ export async function runCharacterFieldGeneration({
   templateData['persona'] = '{{persona}}'; // ST going to replace this with the actual persona description
 
   templateData['targetField'] = targetField;
+  templateData['metadata'] = {
+    system_prompt: session.metadata?.system_prompt ?? '',
+    post_history_instructions: session.metadata?.post_history_instructions ?? '',
+    creator_notes: session.metadata?.creator_notes ?? '',
+    creator: session.metadata?.creator ?? '',
+    character_version: session.metadata?.character_version ?? '',
+    tags: session.metadata?.tags ?? [],
+  };
   templateData['userInstructions'] = Handlebars.compile(userPrompt.trim(), { noEscape: true })(templateData);
   templateData['fieldSpecificInstructions'] = Handlebars.compile(
     session.draftFields[targetField]?.prompt ?? session.fields[targetField as CharacterFieldName]?.prompt,
@@ -212,6 +215,12 @@ export async function runCharacterFieldGeneration({
 
   const messages: Message[] = [];
   {
+    const metadataMessage = buildMetadataContextMessage(
+      session.metadata,
+      settingsManager.getSettings().contextToSend.characterMetadata,
+    );
+    if (metadataMessage) messages.push(metadataMessage);
+
     for (const mainContext of mainContextList) {
       // Chat history is exception, since it is not a template
       if (mainContext.promptName === 'chatHistory') {
