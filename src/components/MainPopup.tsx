@@ -1,4 +1,4 @@
-import { FC, useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { FC, useState, useEffect, useCallback, useMemo, useRef, type SyntheticEvent } from 'react';
 import {
   STButton,
   STConnectionProfileSelect,
@@ -20,6 +20,7 @@ import '../handlebars-helpers.js';
 import { runCharacterFieldGeneration, Session, CHARACTER_FIELDS, CHARACTER_LABELS } from '../generate.js';
 import { ExtensionSettings, settingsManager, convertToVariableName, VERSION } from '../settings.js';
 import { useForceUpdate } from '../hooks/useForceUpdate.js';
+import { useContainerWidth } from '../hooks/useContainerWidth.js';
 import { CharacterField } from './CharacterField.js';
 import { AlternateGreetings, Greeting } from './AlternateGreetings.js';
 import { CompareFieldPopup } from './CompareFieldPopup.js';
@@ -89,6 +90,24 @@ const downloadBytes = (bytes: Uint8Array, fileName: string, mime: string): void 
   URL.revokeObjectURL(url);
 };
 
+type SettingsSection = 'connection' | 'context' | 'generation' | 'instructions';
+
+const NARROW_CONTAINER_WIDTH = 900;
+
+const WIDE_SETTINGS_OPEN: Record<SettingsSection, boolean> = {
+  connection: true,
+  context: true,
+  generation: false,
+  instructions: false,
+};
+
+const NARROW_SETTINGS_OPEN: Record<SettingsSection, boolean> = {
+  connection: false,
+  context: false,
+  generation: false,
+  instructions: false,
+};
+
 const fieldConfigs = {
   name: { label: CHARACTER_LABELS.name, rows: 1, large: false, promptEnabled: false },
   description: { label: CHARACTER_LABELS.description, rows: 5, large: true, promptEnabled: true },
@@ -101,6 +120,9 @@ const fieldConfigs = {
 export const MainPopup: FC = () => {
   // --- State Management ---
   const forceUpdate = useForceUpdate();
+  const { containerRef, isNarrow } = useContainerWidth(NARROW_CONTAINER_WIDTH);
+  const [openSettings, setOpenSettings] = useState<Record<SettingsSection, boolean>>(WIDE_SETTINGS_OPEN);
+  const narrowModeRef = useRef(isNarrow);
   const settings = settingsManager.getSettings();
   const [session, setSession] = useState<Session>(createDefaultSession());
   const [isGenerating, setIsGenerating] = useState<string[]>([]);
@@ -125,6 +147,18 @@ export const MainPopup: FC = () => {
     type: ReviseSessionType;
     fieldId?: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (narrowModeRef.current === isNarrow) return;
+    narrowModeRef.current = isNarrow;
+    setOpenSettings(isNarrow ? NARROW_SETTINGS_OPEN : WIDE_SETTINGS_OPEN);
+  }, [isNarrow]);
+
+  const handleSettingsToggle =
+    (section: SettingsSection) => (event: SyntheticEvent<HTMLDetailsElement>) => {
+      const isOpen = event.currentTarget.open;
+      setOpenSettings((prev) => (prev[section] === isOpen ? prev : { ...prev, [section]: isOpen }));
+    };
 
   const applyDrafts = useCallback((list: DraftSummary[]) => {
     draftsRef.current = list;
@@ -943,21 +977,158 @@ export const MainPopup: FC = () => {
   if (isLoading) return <div>Loading...</div>;
 
   return (
-    <div id="charCreatorPopup">
+    <div id="charCreatorPopup" ref={containerRef}>
       <h2>Character Creator</h2>
+      <div className="character-field-actions">
+        <div className="action-group">
+          <STButton
+            onClick={handleLoadCurrentCharacter}
+            title="Load the character from the currently open chat"
+            disabled={!!selected_group || this_chid === undefined}
+          >
+            Current Char
+          </STButton>
+          <div className="character-load-dropdown" title="Load Character Data">
+            <STFancyDropdown
+              items={characterDropdownItems}
+              value={loadedCharacter ? [String(allCharacters.indexOf(loadedCharacter))] : []}
+              onChange={(v) => handleLoadCharacter(v[0])}
+              multiple={false}
+              enableSearch
+              placeholder="Load Character..."
+            />
+          </div>
+        </div>
+        <div className="action-group">
+          <STButton onClick={handleSaveAsNew}>Save as New</STButton>
+          <STButton onClick={handleOverride} disabled={!loadedCharacter}>
+            Override Char
+          </STButton>
+          {settings.showSaveAsWorldInfoEntry.show && (
+            <STFancyDropdown
+              items={worldInfoDropdownItems}
+              placeholder="Save as WI Entry"
+              closeOnSelect
+              value={[]}
+              onChange={(v) => {}}
+              onBeforeSelection={async (current, proposed) => {
+                if (!session.fields.name.value) {
+                  st_echo('warning', 'Please enter a name first.');
+                  return false;
+                }
+                const worldName = proposed[0];
+                const template = Handlebars.compile(settings.prompts.worldInfoCharDefinition.content);
+                const content = template({
+                  character: buildWorldInfoCharacter(session.fields, greetings),
+                });
+                const entry: WIEntry = {
+                  uid: -1,
+                  key: [session.fields.name.value],
+                  content,
+                  comment: session.fields.name.value,
+                  disable: false,
+                  keysecondary: [],
+                };
+                try {
+                  await applyWorldInfoEntry({ entry, selectedWorldName: worldName, operation: 'add' });
+                  st_echo('success', `Entry added to ${worldName}.`);
+                } catch (err: any) {
+                  st_echo('error', `Failed to add WI Entry: ${err.message}`);
+                }
+                return false; // Prevent selection
+              }}
+            />
+          )}
+          <STButton onClick={handleReset}>
+            <i className="fa-solid fa-rotate-left"></i> Reset Fields
+          </STButton>
+        </div>
+        <div className="action-group action-group-revise">
+          <STButton
+            onClick={handleOpenGlobalReviseSessions}
+            title="Open global revision sessions to edit multiple fields at once"
+          >
+            <i className="fa-solid fa-comments"></i>
+          </STButton>
+        </div>
+      </div>
+      <DraftBar
+        drafts={drafts}
+        activeDraftId={activeDraftId}
+        onSelect={handleSelectDraft}
+        onCreate={handleCreateDraft}
+        onRename={handleRenameDraft}
+        onDelete={handleDeleteDraft}
+      />
+      <div className="tab-buttons">
+        <STButton
+          onClick={() => setActiveTab('core')}
+          className={`menu_button tab-button ${activeTab === 'core' ? 'active' : ''}`}
+        >
+          Core Fields
+        </STButton>
+        <STButton
+          onClick={() => setActiveTab('draft')}
+          className={`menu_button tab-button ${activeTab === 'draft' ? 'active' : ''}`}
+        >
+          Draft Fields
+        </STButton>
+        <STButton
+          onClick={() => setActiveTab('metadata')}
+          className={`menu_button tab-button ${activeTab === 'metadata' ? 'active' : ''}`}
+        >
+          Metadata &amp; Book
+        </STButton>
+        <STButton
+          onClick={() => setActiveTab('assets')}
+          className={`menu_button tab-button ${activeTab === 'assets' ? 'active' : ''}`}
+        >
+          Assets
+        </STButton>
+        <STButton
+          onClick={() => setActiveTab('card')}
+          className={`menu_button tab-button ${activeTab === 'card' ? 'active' : ''}`}
+        >
+          Import / Export
+        </STButton>
+      </div>
+      {activeTab === 'draft' && (
+        <div className="tab-actions">
+          <STButton onClick={handleAddDraftField}>
+            <i className="fa-solid fa-plus"></i> Add
+          </STButton>
+          <STButton onClick={handleExportDrafts}>Export</STButton>
+          <STButton onClick={handleImportDrafts}>Import</STButton>
+        </div>
+      )}
       <div className="container">
         {/* Left Column */}
         <div className="column">
-          <div className="card">
-            <h3>Connection Profile</h3>
-            <STConnectionProfileSelect
-              initialSelectedProfileId={settings.profileId}
-              onChange={(p) => updateSetting('profileId', p?.id ?? '')}
-            />
-          </div>
-          <div className="card">
-            <h3>Context to Send</h3>
-            <div className="context-options">
+          <details
+            className="card settings-card"
+            open={openSettings.connection}
+            onToggle={handleSettingsToggle('connection')}
+          >
+            <summary>
+              <h3>Connection Profile</h3>
+            </summary>
+            <div className="settings-card-body">
+              <STConnectionProfileSelect
+                initialSelectedProfileId={settings.profileId}
+                onChange={(p) => updateSetting('profileId', p?.id ?? '')}
+              />
+            </div>
+          </details>
+          <details
+            className="card settings-card"
+            open={openSettings.context}
+            onToggle={handleSettingsToggle('context')}
+          >
+            <summary>
+              <h3>Context to Send</h3>
+            </summary>
+            <div className="settings-card-body">
+              <div className="context-options">
               <label className="checkbox_label">
                 <input
                   type="checkbox"
@@ -1134,10 +1305,18 @@ export const MainPopup: FC = () => {
                 />{' '}
                 Character metadata (system prompt, post-history instructions, creator notes)
               </label>
+              </div>
             </div>
-          </div>
-          <div className="card">
-            <h3>Generation Options</h3>
+          </details>
+          <details
+            className="card settings-card"
+            open={openSettings.generation}
+            onToggle={handleSettingsToggle('generation')}
+          >
+            <summary>
+              <h3>Generation Options</h3>
+            </summary>
+            <div className="settings-card-body">
             <label title="You can edit in extension settings">
               Main Context Template
               <STPresetSelect
@@ -1189,9 +1368,17 @@ export const MainPopup: FC = () => {
                 <option value="json">JSON</option>
               </select>
             </label>
-          </div>
-          <div className="card">
-            <h3>Additional Instructions</h3>
+            </div>
+          </details>
+          <details
+            className="card settings-card"
+            open={openSettings.instructions}
+            onToggle={handleSettingsToggle('instructions')}
+          >
+            <summary>
+              <h3>Additional Instructions</h3>
+            </summary>
+            <div className="settings-card-body">
             <STPresetSelect
               label="Prompt Preset"
               items={promptPresetItems}
@@ -1221,132 +1408,12 @@ export const MainPopup: FC = () => {
               }
               rows={4}
             />
-          </div>
+            </div>
+          </details>
         </div>
 
         {/* Right Column */}
         <div className="wide-column">
-          <div className="character-field-actions">
-            <STButton
-              onClick={handleOpenGlobalReviseSessions}
-              title="Open global revision sessions to edit multiple fields at once"
-            >
-              <i className="fa-solid fa-comments"></i>
-            </STButton>
-            <STButton onClick={handleSaveAsNew}>Save as New</STButton>
-            <STButton onClick={handleOverride} disabled={!loadedCharacter}>
-              Override Char
-            </STButton>
-            <STButton onClick={handleImportCard} title="Import a CCv3 JSON, PNG, or CHARX file as a new draft">
-              <i className="fa-solid fa-file-import"></i> Import Card
-            </STButton>
-            {settings.showSaveAsWorldInfoEntry.show && (
-              <STFancyDropdown
-                items={worldInfoDropdownItems}
-                placeholder="Save as WI Entry"
-                closeOnSelect
-                value={[]}
-                onChange={(v) => {}}
-                onBeforeSelection={async (current, proposed) => {
-                  if (!session.fields.name.value) {
-                    st_echo('warning', 'Please enter a name first.');
-                    return false;
-                  }
-                  const worldName = proposed[0];
-                  const template = Handlebars.compile(settings.prompts.worldInfoCharDefinition.content);
-                  const content = template({
-                    character: buildWorldInfoCharacter(session.fields, greetings),
-                  });
-                  const entry: WIEntry = {
-                    uid: -1,
-                    key: [session.fields.name.value],
-                    content,
-                    comment: session.fields.name.value,
-                    disable: false,
-                    keysecondary: [],
-                  };
-                  try {
-                    await applyWorldInfoEntry({ entry, selectedWorldName: worldName, operation: 'add' });
-                    st_echo('success', `Entry added to ${worldName}.`);
-                  } catch (err: any) {
-                    st_echo('error', `Failed to add WI Entry: ${err.message}`);
-                  }
-                  return false; // Prevent selection
-                }}
-              />
-            )}
-            <STButton onClick={handleReset}>
-              <i className="fa-solid fa-rotate-left" style={{ marginRight: '10px' }}></i>Reset Fields
-            </STButton>
-            <STButton
-              onClick={handleLoadCurrentCharacter}
-              title="Load the character from the currently open chat"
-              disabled={!!selected_group || this_chid === undefined}
-            >
-              Current Char
-            </STButton>
-            <div style={{ width: '200px' }} title="Load Character Data">
-              <STFancyDropdown
-                items={characterDropdownItems}
-                value={loadedCharacter ? [String(allCharacters.indexOf(loadedCharacter))] : []}
-                onChange={(v) => handleLoadCharacter(v[0])}
-                multiple={false}
-                enableSearch
-                placeholder="Load Character..."
-              />
-            </div>
-          </div>
-          <DraftBar
-            drafts={drafts}
-            activeDraftId={activeDraftId}
-            onSelect={handleSelectDraft}
-            onCreate={handleCreateDraft}
-            onRename={handleRenameDraft}
-            onDelete={handleDeleteDraft}
-          />
-          <div className="tab-buttons">
-            <STButton
-              onClick={() => setActiveTab('core')}
-              className={`menu_button tab-button ${activeTab === 'core' ? 'active' : ''}`}
-            >
-              Core Fields
-            </STButton>
-            <STButton
-              onClick={() => setActiveTab('draft')}
-              className={`menu_button tab-button ${activeTab === 'draft' ? 'active' : ''}`}
-            >
-              Draft Fields
-            </STButton>
-            <STButton
-              onClick={() => setActiveTab('metadata')}
-              className={`menu_button tab-button ${activeTab === 'metadata' ? 'active' : ''}`}
-            >
-              Metadata & Book
-            </STButton>
-            <STButton
-              onClick={() => setActiveTab('assets')}
-              className={`menu_button tab-button ${activeTab === 'assets' ? 'active' : ''}`}
-            >
-              Assets
-            </STButton>
-            <STButton
-              onClick={() => setActiveTab('card')}
-              className={`menu_button tab-button ${activeTab === 'card' ? 'active' : ''}`}
-            >
-              Import / Export
-            </STButton>
-            <div className="right-aligned">
-              {activeTab === 'draft' && (
-                <>
-                  <STButton onClick={handleAddDraftField}>
-                    <i className="fa-solid fa-plus"></i> Add
-                  </STButton>
-                  <STButton onClick={handleExportDrafts}>Export</STButton>
-                  <STButton onClick={handleImportDrafts}>Import</STButton>
-                </>
-              )}
-            </div>
-          </div>
           <div className="tab-content-area">
             {activeTab === 'core' && (
               <div className="card tab-content active">
@@ -1438,6 +1505,7 @@ export const MainPopup: FC = () => {
               <CardExportPanel
                 v2Backfill={v2Backfill}
                 onV2BackfillChange={setV2Backfill}
+                onImportCard={handleImportCard}
                 onExportJson={handleExportJson}
                 onExportPng={handleExportPng}
                 onExportCharx={handleExportCharx}

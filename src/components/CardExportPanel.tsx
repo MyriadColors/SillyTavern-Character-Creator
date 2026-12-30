@@ -3,6 +3,7 @@ import { FC } from 'react';
 interface CardExportPanelProps {
   v2Backfill: boolean;
   onV2BackfillChange: (value: boolean) => void;
+  onImportCard: () => void;
   onExportJson: () => void;
   onExportPng: () => void;
   onExportCharx: () => void;
@@ -12,6 +13,7 @@ interface CardExportPanelProps {
 export const CardExportPanel: FC<CardExportPanelProps> = ({
   v2Backfill,
   onV2BackfillChange,
+  onImportCard,
   onExportJson,
   onExportPng,
   onExportCharx,
@@ -32,6 +34,14 @@ export const CardExportPanel: FC<CardExportPanelProps> = ({
       Include legacy CCv2 "chara" chunk in PNG exports
     </label>
     <div className="ccv3-export-actions">
+      <button
+        className="menu_button"
+        type="button"
+        onClick={onImportCard}
+        title="Import a CCv3 JSON, PNG, or CHARX file as a new draft"
+      >
+        Import Card
+      </button>
       <button className="menu_button" type="button" onClick={onExportJson}>
         Export JSON
       </button>
